@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AquaTrack | Pipe Health Scanner</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f7fb;color:#17324d;font-family:Arial,sans-serif}
+header{background:linear-gradient(120deg,#102a43,#147dba);color:#fff;padding:22px 5%}
+header h1{margin:0 0 7px}header p{margin:0;color:#dceefa}
+main{max-width:1150px;margin:24px auto;padding:0 18px}
+nav{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}nav a{background:#e5f1f8;color:#14577d;padding:10px 14px;border-radius:8px;text-decoration:none;font-weight:bold}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.panel,.metric{background:white;border:1px solid #e1eaf1;border-radius:13px;padding:18px;box-shadow:0 4px 15px #17324d0b}
+.metric small{color:#687d90}.metric strong{display:block;font-size:25px;margin-top:8px}
+h2{font-size:19px;margin:0 0 14px}.charts{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:18px}
+.chart{height:270px}.history{overflow:auto;margin-top:18px}
+table{border-collapse:collapse;width:100%;min-width:700px;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid #e4ebf1}
+form{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+label{font-size:13px;font-weight:bold}input,select{display:block;width:100%;margin-top:6px;padding:11px;border:1px solid #cbd8e4;border-radius:8px}
+button{background:#147dba;color:white;border:0;border-radius:8px;padding:12px 16px;font-weight:bold;cursor:pointer}
+.wide{grid-column:1/-1}.note{font-size:13px;color:#64798d;line-height:1.5}.msg{font-size:13px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}.charts{grid-template-columns:1fr}}
+@media(max-width:520px){form{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>🔎 AquaTrack Pipe Health Scanner</h1><p>Compare vibration readings at different pipe locations and record possible leak warnings.</p></header>
+<main>
+<nav><a href="/index">Main Home</a><a href="/dashboard">Water Dashboard</a><a href="/history">Usage History</a><a href="/records">My Records</a><a href="/logout">Logout</a></nav>
+<section class="grid">
+<div class="metric"><small>Saved scan readings</small><strong id="count">0</strong></div>
+<div class="metric"><small>Highest recorded vibration</small><strong id="highest">0.000 g</strong></div>
+<div class="metric"><small>Latest pipe assessment</small><strong id="latest">No data</strong></div>
+</section>
+<section class="panel" style="margin-top:18px">
+<h2>Enter readings from the Arduino LCD</h2>
+<form id="scanForm">
+<label>Flow rate (L/min)<input name="flow_rate" type="number" min="0" step="0.001" required></label>
+<label>Total water (litres)<input name="total_litres" type="number" min="0" step="0.001" required></label>
+<label>Vibration (g)<input name="vibration" type="number" min="0" step="0.001" required></label>
+<label>Scan point / pipe location<input name="scan_point" maxlength="20" value="A" required></label>
+<label>Pipe assessment<select name="pipe_status"><option>Normal</option><option>Investigate</option><option>High suspicion</option></select></label>
+<label>Notes (optional)<input name="notes" maxlength="300"></label>
+<div class="wide"><button type="submit">Save Pipe Reading</button> <span id="msg" class="msg"></span></div>
+</form>
+<p class="note">This page records manually entered LCD values. Vibration readings can indicate a location worth investigating, but they do not prove that a pipe is leaking. Compare several scan points under similar operating conditions.</p>
+</section>
+<section class="charts">
+<div class="panel"><h2>Water flow and total volume</h2><div class="chart"><canvas id="waterChart"></canvas></div></div>
+<div class="panel"><h2>Vibration by scan point</h2><div class="chart"><canvas id="vibrationChart"></canvas></div></div>
+</section>
+<section class="panel history">
+<h2>Pipe scan history</h2>
+<table><thead><tr><th>Date/time</th><th>Flow (L/min)</th><th>Total (L)</th><th>Vibration (g)</th><th>Point</th><th>Assessment</th><th>Notes</th></tr></thead><tbody id="rows"><tr><td colspan="7">Loading…</td></tr></tbody></table>
+</section>
+</main>
+<script>
+let water=null,vibe=null;
+const safe=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function refresh(){
+ const response=await fetch('/api/manual-readings',{cache:'no-store'});
+ if(!response.ok)throw new Error('Please log in again.');
+ const data=await response.json(), readings=data.readings||[];
+ document.getElementById('count').textContent=readings.length;
+ document.getElementById('highest').textContent=(readings.length?Math.max(...readings.map(x=>Number(x.vibration)||0)):0).toFixed(3)+' g';
+ document.getElementById('latest').textContent=readings.length?readings[readings.length-1].pipe_status:'No data';
+ document.getElementById('rows').innerHTML=readings.length?readings.slice().reverse().map(r=>`<tr><td>${new Date(r.timestamp).toLocaleString()}</td><td>${Number(r.flow_rate).toFixed(2)}</td><td>${Number(r.total_litres).toFixed(2)}</td><td>${Number(r.vibration).toFixed(3)}</td><td>${safe(r.scan_point)}</td><td>${safe(r.pipe_status)}</td><td>${safe(r.notes)}</td></tr>`).join(''):'<tr><td colspan="7">No readings saved yet.</td></tr>';
+ const labels=readings.map(r=>new Date(r.timestamp).toLocaleTimeString());
+ if(water)water.destroy(); if(vibe)vibe.destroy();
+ water=new Chart(document.getElementById('waterChart'),{type:'line',data:{labels,datasets:[{label:'Flow (L/min)',data:readings.map(r=>r.flow_rate),yAxisID:'y'},{label:'Total (L)',data:readings.map(r=>r.total_litres),yAxisID:'y1'}]},options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true},y1:{beginAtZero:true,position:'right',grid:{drawOnChartArea:false}}}}});
+ vibe=new Chart(document.getElementById('vibrationChart'),{type:'bar',data:{labels:readings.map(r=>r.scan_point),datasets:[{label:'Vibration (g)',data:readings.map(r=>r.vibration)}]},options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true}}}});
+}
+document.getElementById('scanForm').addEventListener('submit',async e=>{
+ e.preventDefault();const form=e.currentTarget,msg=document.getElementById('msg');
+ const payload=Object.fromEntries(new FormData(form).entries());
+ ['flow_rate','total_litres','vibration'].forEach(k=>payload[k]=Number(payload[k]));
+ msg.textContent='Saving…';
+ try{const r=await fetch('/api/manual-readings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const result=await r.json();if(!r.ok)throw new Error(result.error||'Save failed');msg.textContent='Saved. Graphs updated.';form.reset();form.elements.scan_point.value='A';await refresh();}
+ catch(err){msg.textContent=err.message;}
+});
+refresh().catch(e=>document.getElementById('msg').textContent=e.message);
+</script>
+</body>
+</html>
